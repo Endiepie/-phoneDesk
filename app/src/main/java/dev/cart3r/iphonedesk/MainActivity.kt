@@ -647,7 +647,7 @@ class MainActivity : Activity() {
     private fun showPairInstructions() {
         AlertDialog.Builder(this)
             .setTitle("iPhone'u eşleştir")
-            .setMessage("1. Tabletin görünür olması için Android'in Bluetooth penceresinde İzin ver'e dokun; tablet 2 dakika görünür kalır.\n2. iPhone'da Ayarlar > Erişilebilirlik > Dokunma > AssistiveTouch > Aygıtlar > Bluetooth Aygıtları bölümüne git.\n3. Listede iPhone Desk'i seç.\n\nEşleştirme tamamlanınca bu ekrandaki dokunmatik yüzeyi ve klavyeyi kullan. Tablet Bluetooth HID desteği sunmuyorsa eşleştirme yapılamaz.")
+            .setMessage("1. Tabletin görünür olması için Android'in Bluetooth penceresinde İzin ver'e dokun; tablet 2 dakika görünür kalır.\n2. iPhone'da Ayarlar > Erişilebilirlik > Dokunma > AssistiveTouch > Aygıtlar > Bluetooth Aygıtları bölümüne git.\n3. Listede iPhone Desk'i seç. Önceki denemeden kalan eski iPhone Desk kaydını unutup yeniden eşleştir; HID tanımını düzelttim.\n\nEşleştirme tamamlanınca bu ekrandaki dokunmatik yüzeyi ve klavyeyi kullan. Tablet Bluetooth HID desteği sunmuyorsa eşleştirme yapılamaz.")
             .setPositiveButton("Tamam", null)
             .show()
     }
@@ -685,9 +685,9 @@ class MainActivity : Activity() {
         try {
             val sdp = BluetoothHidDeviceAppSdpSettings(
                 "iPhone Desk",
-                "Bluetooth keyboard and mouse for iPhone",
+                "Bluetooth keyboard, mouse and gamepad for iPhone",
                 "CART3R",
-                0x01,
+                BluetoothHidDevice.SUBCLASS1_COMBO,
                 hidDescriptor
             )
             val registered = hid.registerApp(sdp, null, null, hidExecutor, hidCallback)

@@ -19,9 +19,10 @@ Android 11+ tabletlerde iPhone için Bluetooth HID klavye/fare ve deneysel kontr
 1. Android tablette uygulamayı açıp Bluetooth izinlerini ver.
 2. iPhone'da **Ayarlar > Erişilebilirlik > Dokunma > AssistiveTouch > Aygıtlar > Bluetooth Aygıtları** bölümünden **iPhone Desk** cihazını eşleştir.
 3. Android uygulamasında iPhone'a bağlan.
-4. Kullanacağın klavye, fare veya kontrolcü aktarım anahtarını aç.
-5. PS kolunu tabletin Bluetooth ayarlarından eşleştir veya USB ile bağla. Uygulama önde açık kalmalı.
-6. Oyun iPhone'da açıkken sağ tuş kamerasını, fare hassasiyetini ve Y yönünü uygulamada ayarla.
+4. Önceki sürüm eşleştirildiyse iPhone'daki eski **iPhone Desk** kaydını unut ve yeniden eşleştir.
+5. Kullanacağın klavye, fare veya kontrolcü aktarım anahtarını aç.
+6. PS kolunu tabletin Bluetooth ayarlarından eşleştir veya USB ile bağla. Uygulama önde açık kalmalı.
+7. Oyun iPhone'da açıkken sağ tuş kamerasını, fare hassasiyetini ve Y yönünü uygulamada ayarla.
 
 ## Oyun, kontrolcü ve yansıtma sınırları
 
@@ -29,7 +30,7 @@ Android 11+ tabletlerde iPhone için Bluetooth HID klavye/fare ve deneysel kontr
 - Sağ tuş kamera modunda basılı sağ tuşla gönderilen X/Y fare hareketleri oyunda bakışı döndürebilir; oyunun harici fareyi ve bu düğme davranışını desteklemesi gerekir. Kamera modu kapatılırsa sağ tuş sürükleme dikey kaydırma yollar.
 - Genel HID gamepad aktarımı deneysel. iPhone veya oyun tanımazsa PS kolunu doğrudan iPhone'a Bluetooth ya da uyumlu kabloyla eşleştir.
 - Bu uygulama iPhone ekranını tablete yansıtmaz; tablet AirPlay alıcısı değildir. Apple'ın iPhone ekran yansıtma akışı Apple TV, AirPlay 2 uyumlu TV veya Mac gibi bir alıcı seçer.
-- Tablet üreticisinin Bluetooth HID Device profilini desteklemesi gerekir; her tablet desteklemez.
+- Tablet üreticisinin Bluetooth HID Device profilini desteklemesi gerekir; her tablet desteklemez. Uygulama "HID cihaz profili desteklenmiyor" derse bu tablet Android üzerinden klavye/fare taklidi yapamıyor olabilir.
 - QR kod yalnızca eşleştirme yönergesini gösterir; eşleştirmeyi başlatmaz.
 - Türkçe klavye yerleşimi iPhone ayarlarına göre değişebilir.
 
@@ -53,4 +54,4 @@ gradlew.bat :app:assembleRelease
 - Hedef Android: API 34
 - Android Gradle Plugin: 8.7.3
 - Kotlin: 2.0.21
-- Uygulama sürümü: 0.3.0
+- Uygulama sürümü: 0.4.0
