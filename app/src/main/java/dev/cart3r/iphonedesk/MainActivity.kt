@@ -24,6 +24,9 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -33,12 +36,14 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import java.util.EnumMap
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private val bg = Color.rgb(10, 10, 12)
@@ -56,6 +61,15 @@ class MainActivity : Activity() {
     private var connected = false
     private var selectedDevice: BluetoothDevice? = null
     private var showPairGuideAfterPermission = false
+    private var forwardPhysicalKeyboard = false
+    private var forwardPhysicalMouse = false
+    private val pressedKeyboardUsages = linkedSetOf<Int>()
+    private val pressedModifierKeyCodes = linkedSetOf<Int>()
+    private var lastPhysicalMouseX: Float? = null
+    private var lastPhysicalMouseY: Float? = null
+    private var physicalMouseButtons = 0
+    private var rightDragScrolling = false
+    private var rightDragScrollRemainder = 0f
 
     private lateinit var statusLabel: TextView
     private lateinit var deviceList: LinearLayout
@@ -160,6 +174,35 @@ class MainActivity : Activity() {
             if (hidDevice != null && !appRegistered) registerHidProfile() else startHidProfile()
             refreshPairedDevices()
         }
+    }
+
+    override fun onPause() {
+        clearPhysicalKeyboardState()
+        clearPhysicalMouseState()
+        super.onPause()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isHardwareKeyboard = event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
+            event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+        if (forwardPhysicalKeyboard && connected && isHardwareKeyboard && sendPhysicalKeyboardEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (forwardPhysicalMouse && connected && isPhysicalMouseEvent(event) && handlePhysicalMouseEvent(event)) {
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (forwardPhysicalMouse && connected && isPhysicalMouseEvent(event) && handlePhysicalMouseEvent(event)) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -275,11 +318,50 @@ class MainActivity : Activity() {
         })
         column.addView(padCard, spaced())
 
+        val physicalInputCard = card()
+        physicalInputCard.setPadding(dp(14), dp(12), dp(14), dp(12))
+        physicalInputCard.addView(label("TABLET GİRDİLERİ", 12f, red, true))
+        val physicalKeyboardSwitch = Switch(this).apply {
+            text = "Fiziksel klavyeyi iPhone'a aktar"
+            setTextColor(white)
+            textSize = 14f
+            setOnCheckedChangeListener { _, enabled ->
+                forwardPhysicalKeyboard = enabled
+                if (!enabled) clearPhysicalKeyboardState()
+                setStatus(
+                    if (enabled && connected) "Fiziksel klavye iPhone'a aktarılıyor"
+                    else if (enabled) "Önce iPhone'u Bluetooth ile bağla"
+                    else "Fiziksel klavye aktarımı kapalı"
+                )
+            }
+        }
+        physicalInputCard.addView(physicalKeyboardSwitch)
+        val physicalMouseSwitch = Switch(this).apply {
+            text = "Fiziksel fareyi iPhone'a aktar"
+            setTextColor(white)
+            textSize = 14f
+            setOnCheckedChangeListener { _, enabled ->
+                forwardPhysicalMouse = enabled
+                if (!enabled) clearPhysicalMouseState()
+                setStatus(
+                    if (enabled && connected) "Fiziksel fare iPhone'a aktarılıyor"
+                    else if (enabled) "Önce iPhone'u Bluetooth ile bağla"
+                    else "Fiziksel fare aktarımı kapalı"
+                )
+            }
+        }
+        physicalInputCard.addView(physicalMouseSwitch)
+        physicalInputCard.addView(label(
+            "Sol tık: bas/tıkla · sağ tuşu basılı tutup dikey sürükle: kaydır · fare tekerleği: kaydır. Oyunların harici klavye/fare desteği değişir. Aktarım açıkken tablet uygulamasını dokunarak kullan.",
+            12f, muted
+        ))
+        column.addView(physicalInputCard, spaced())
+
         val keyboardCard = card()
         keyboardCard.setPadding(dp(14), dp(12), dp(14), dp(12))
         keyboardCard.addView(label("KLAVYE", 12f, red, true))
         textInput = EditText(this).apply {
-            hint = "Yazmak için dokun…"
+            hint = "Metin göndermek için dokun…"
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 16f
@@ -297,7 +379,7 @@ class MainActivity : Activity() {
         val note = card()
         note.setPadding(dp(14), dp(14), dp(14), dp(14))
         note.addView(label(
-            "iOS, üçüncü taraf Android uygulamalarının iPhone ekranını alıp yansıtmasına izin vermez. Bu uygulama ekran görüntüsü/akışı göstermez; yalnızca Bluetooth HID destekleyen tabletlerde fare ve temel klavye girdisi gönderir. Tablet modeli bu profili desteklemeyebilir. AssistiveTouch'ı iPhone'da sen açmalısın.",
+            "Tablete bağlı fiziksel klavye ve fare, Bluetooth HID üzerinden iPhone'a aktarılabilir; oyunların harici giriş desteği gerekir ve bu uygulama tuşları dokunma hareketine çeviremez. Fare sol tık ve sağ tuşla sürükleyerek kaydırma gönderir. iOS, üçüncü taraf Android uygulamalarının iPhone ekranını yansıtmasına izin vermez. AssistiveTouch'ı iPhone'da sen açmalısın.",
             13f, muted
         ))
         column.addView(note, spaced())
@@ -558,6 +640,209 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun sendPhysicalKeyboardEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+        val keyCode = event.keyCode
+        if (modifierMaskForKey(keyCode) != 0) {
+            if (event.action == KeyEvent.ACTION_DOWN) pressedModifierKeyCodes.add(keyCode)
+            else pressedModifierKeyCodes.remove(keyCode)
+        } else {
+            val usage = mapPhysicalKeyCode(keyCode) ?: return false
+            if (event.action == KeyEvent.ACTION_DOWN) pressedKeyboardUsages.add(usage)
+            else pressedKeyboardUsages.remove(usage)
+        }
+        sendPhysicalKeyboardReport()
+        return true
+    }
+
+    private fun modifierMaskForKey(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_CTRL_LEFT -> 0x01
+        KeyEvent.KEYCODE_SHIFT_LEFT -> 0x02
+        KeyEvent.KEYCODE_ALT_LEFT -> 0x04
+        KeyEvent.KEYCODE_META_LEFT -> 0x08
+        KeyEvent.KEYCODE_CTRL_RIGHT -> 0x10
+        KeyEvent.KEYCODE_SHIFT_RIGHT -> 0x20
+        KeyEvent.KEYCODE_ALT_RIGHT -> 0x40
+        KeyEvent.KEYCODE_META_RIGHT -> 0x80
+        else -> 0
+    }
+
+    private fun mapPhysicalKeyCode(keyCode: Int): Int? {
+        if (keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) return 4 + keyCode - KeyEvent.KEYCODE_A
+        if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) return 30 + keyCode - KeyEvent.KEYCODE_1
+        if (keyCode == KeyEvent.KEYCODE_0) return 39
+        if (keyCode in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12) return 58 + keyCode - KeyEvent.KEYCODE_F1
+        if (keyCode in KeyEvent.KEYCODE_NUMPAD_1..KeyEvent.KEYCODE_NUMPAD_9) return 89 + keyCode - KeyEvent.KEYCODE_NUMPAD_1
+        return when (keyCode) {
+            KeyEvent.KEYCODE_ENTER -> 40
+            KeyEvent.KEYCODE_ESCAPE -> 41
+            KeyEvent.KEYCODE_DEL -> 42
+            KeyEvent.KEYCODE_TAB -> 43
+            KeyEvent.KEYCODE_SPACE -> 44
+            KeyEvent.KEYCODE_MINUS -> 45
+            KeyEvent.KEYCODE_EQUALS -> 46
+            KeyEvent.KEYCODE_LEFT_BRACKET -> 47
+            KeyEvent.KEYCODE_RIGHT_BRACKET -> 48
+            KeyEvent.KEYCODE_BACKSLASH -> 49
+            KeyEvent.KEYCODE_SEMICOLON -> 51
+            KeyEvent.KEYCODE_APOSTROPHE -> 52
+            KeyEvent.KEYCODE_GRAVE -> 53
+            KeyEvent.KEYCODE_COMMA -> 54
+            KeyEvent.KEYCODE_PERIOD -> 55
+            KeyEvent.KEYCODE_SLASH -> 56
+            KeyEvent.KEYCODE_CAPS_LOCK -> 57
+            KeyEvent.KEYCODE_INSERT -> 73
+            KeyEvent.KEYCODE_MOVE_HOME -> 74
+            KeyEvent.KEYCODE_PAGE_UP -> 75
+            KeyEvent.KEYCODE_FORWARD_DEL -> 76
+            KeyEvent.KEYCODE_MOVE_END -> 77
+            KeyEvent.KEYCODE_PAGE_DOWN -> 78
+            KeyEvent.KEYCODE_DPAD_RIGHT -> 79
+            KeyEvent.KEYCODE_DPAD_LEFT -> 80
+            KeyEvent.KEYCODE_DPAD_DOWN -> 81
+            KeyEvent.KEYCODE_DPAD_UP -> 82
+            KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 84
+            KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> 85
+            KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 86
+            KeyEvent.KEYCODE_NUMPAD_ADD -> 87
+            KeyEvent.KEYCODE_NUMPAD_ENTER -> 88
+            KeyEvent.KEYCODE_NUMPAD_0 -> 98
+            KeyEvent.KEYCODE_NUMPAD_DOT -> 99
+            KeyEvent.KEYCODE_NUMPAD_COMMA -> 54
+            KeyEvent.KEYCODE_NUMPAD_EQUALS -> 103
+            else -> null
+        }
+    }
+
+    private fun sendPhysicalKeyboardReport() {
+        val device = selectedDevice ?: return
+        if (!connected) return
+        val report = ByteArray(8)
+        report[0] = pressedModifierKeyCodes.fold(0) { mask, keyCode -> mask or modifierMaskForKey(keyCode) }.toByte()
+        pressedKeyboardUsages.take(6).forEachIndexed { index, usage ->
+            report[index + 2] = usage.toByte()
+        }
+        try {
+            hidDevice?.sendReport(device, 2, report)
+        } catch (_: SecurityException) {
+            setStatus("Bluetooth izni gerekli")
+        }
+    }
+
+    private fun clearPhysicalKeyboardState() {
+        pressedKeyboardUsages.clear()
+        pressedModifierKeyCodes.clear()
+        sendPhysicalKeyboardReport()
+    }
+
+    private fun isPhysicalMouseEvent(event: MotionEvent): Boolean =
+        event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+
+    private fun handlePhysicalMouseEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER -> {
+                lastPhysicalMouseX = event.x
+                lastPhysicalMouseY = event.y
+                updatePhysicalMouseButtons(event.buttonState, preserveRightDrag = true)
+                return true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                lastPhysicalMouseX = null
+                lastPhysicalMouseY = null
+                return true
+            }
+            MotionEvent.ACTION_DOWN -> {
+                lastPhysicalMouseX = event.x
+                lastPhysicalMouseY = event.y
+                val state = if (event.buttonState == 0) MotionEvent.BUTTON_PRIMARY else event.buttonState
+                updatePhysicalMouseButtons(state)
+                sendMouseReport(physicalMouseButtons, 0, 0)
+                return true
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                forwardPhysicalMouseMove(event)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                physicalMouseButtons = 0
+                rightDragScrolling = false
+                rightDragScrollRemainder = 0f
+                lastPhysicalMouseX = null
+                lastPhysicalMouseY = null
+                sendMouseReport(0, 0, 0)
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                updatePhysicalMouseButtons(event.buttonState)
+                sendMouseReport(physicalMouseButtons, 0, 0)
+                return true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val wheel = event.getAxisValue(MotionEvent.AXIS_VSCROLL).roundToInt().coerceIn(-127, 127)
+                if (wheel != 0) sendMouseReport(physicalMouseButtons, 0, 0, wheel)
+                return true
+            }
+            else -> return false
+        }
+    }
+
+    private fun updatePhysicalMouseButtons(state: Int, preserveRightDrag: Boolean = false) {
+        val hasRightButton = state and MotionEvent.BUTTON_SECONDARY != 0
+        if (hasRightButton && !rightDragScrolling) rightDragScrollRemainder = 0f
+        rightDragScrolling = hasRightButton || (preserveRightDrag && rightDragScrolling)
+        var buttons = 0
+        if (state and MotionEvent.BUTTON_PRIMARY != 0) buttons = buttons or 0x01
+        if (state and MotionEvent.BUTTON_TERTIARY != 0) buttons = buttons or 0x04
+        physicalMouseButtons = buttons
+    }
+
+    private fun forwardPhysicalMouseMove(event: MotionEvent) {
+        val relativeSource = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+        var dx = if (relativeSource) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X).roundToInt() else 0
+        var dy = if (relativeSource) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y).roundToInt() else 0
+        val x = event.x
+        val y = event.y
+        if (!relativeSource) {
+            val oldX = lastPhysicalMouseX
+            val oldY = lastPhysicalMouseY
+            if (oldX != null) dx = (x - oldX).roundToInt()
+            if (oldY != null) dy = (y - oldY).roundToInt()
+        } else if (dx == 0 && dy == 0) {
+            val oldX = lastPhysicalMouseX
+            val oldY = lastPhysicalMouseY
+            if (oldX != null) dx = (x - oldX).roundToInt()
+            if (oldY != null) dy = (y - oldY).roundToInt()
+        }
+        lastPhysicalMouseX = x
+        lastPhysicalMouseY = y
+        updatePhysicalMouseButtons(event.buttonState, preserveRightDrag = true)
+        if (rightDragScrolling) {
+            if (dy != 0) sendRightDragScroll(dy)
+            if (physicalMouseButtons != 0 && dx != 0) sendMouseReport(physicalMouseButtons, dx, 0)
+        } else {
+            sendMouseReport(physicalMouseButtons, dx, dy)
+        }
+    }
+
+    private fun sendRightDragScroll(deltaY: Int) {
+        rightDragScrollRemainder += -deltaY.toFloat() / dp(16).coerceAtLeast(1).toFloat()
+        val wheel = rightDragScrollRemainder.toInt()
+        if (wheel != 0) {
+            rightDragScrollRemainder -= wheel
+            sendMouseReport(physicalMouseButtons, 0, 0, wheel)
+        }
+    }
+
+    private fun clearPhysicalMouseState() {
+        physicalMouseButtons = 0
+        rightDragScrolling = false
+        rightDragScrollRemainder = 0f
+        lastPhysicalMouseX = null
+        lastPhysicalMouseY = null
+        sendMouseReport(0, 0, 0)
+    }
+
     private fun sendKeyboardReport(usage: Int, modifier: Int) {
         val device = selectedDevice ?: return
         if (!connected) return
@@ -569,7 +854,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sendMouseReport(buttons: Int, dx: Int, dy: Int) {
+    private fun sendMouseReport(buttons: Int, dx: Int, dy: Int, wheel: Int = 0) {
         val device = selectedDevice ?: return
         if (!connected) return
         try {
@@ -577,7 +862,7 @@ class MainActivity : Activity() {
                 buttons.toByte(),
                 dx.coerceIn(-127, 127).toByte(),
                 dy.coerceIn(-127, 127).toByte(),
-                0
+                wheel.coerceIn(-127, 127).toByte()
             ))
         } catch (_: SecurityException) {
             setStatus("Bluetooth izni gerekli")
