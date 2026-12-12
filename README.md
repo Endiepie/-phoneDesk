@@ -1,42 +1,48 @@
 # iPhone Desk (Android)
 
-Android 11+ tabletlerde, destek varsa iPhone'a Bluetooth HID klavye ve fare girdisi göndermeyi deneyen Android Studio projesi.
+Android 11+ tabletlerde iPhone'u Bluetooth HID klavye ve fare olarak denetlemeyi deneyen Android Studio projesi.
 
 ## Özellikler
 
-- Uygulama içinde kurulum yönergesini gösteren QR kod
-- Tablet Bluetooth HID Device profilini destekliyorsa klavye/fare olarak eşleştirme
-- Dokunmatik yüzeyle fare hareketi ve tıklama
-- Uygulama içi metin alanından temel Latin klavye girdisi
+- iPhone eşleştirme yönergesini gösteren QR kod
+- Tablet destekliyorsa Bluetooth HID klavye/fare profili
+- Tablete bağlı fiziksel klavyeden tuş aktarımı: harfler, sayılar, yön tuşları, Shift/Ctrl/Alt ve yaygın tuşlar
+- Tablete bağlı fiziksel fareden işaretçi hareketi ve sol tık
+- Sağ tuşu basılı tutup dikey sürükleme ve fare tekerleğiyle kaydırma
+- Dokunmatik yüzeyle tıklama ve sürükleme
+- Özel vektör uygulama ikonu
 
-## Sınırlar
+## Kullanım
 
-- QR kod Bluetooth eşleştirmesini başlatmaz; yalnızca kurulum yönergesini gösterir.
-- iPhone ekranı Android tablette yansıtılmaz; iOS ekranını alma ve uzaktan dokunma bu projede yoktur.
-- Her Android tablet Bluetooth HID Device profilini sağlamaz. Uygulama profili açamazsa durum mesajı gösterir.
-- iPhone'da AssistiveTouch elle açılmalıdır: **Ayarlar > Erişilebilirlik > Dokunma > AssistiveTouch > Aygıtlar > Bluetooth Aygıtları**. Listede **iPhone Desk** görünürse seç.
-- Klavye köprüsü temel US/Latin karakterlerini destekler. Türkçe karakterler tablet ve iPhone klavye ayarlarına göre değişebilir.
-- Android 12+ Bluetooth izinleri bağlantı başlatıldığında istenir; sistem onayıyla tablet iki dakika görünür olur.
+1. Android tablette uygulamayı açıp Bluetooth izinlerini ver.
+2. iPhone'da **Ayarlar > Erişilebilirlik > Dokunma > AssistiveTouch > Aygıtlar > Bluetooth Aygıtları** bölümünden **iPhone Desk** cihazını eşleştir.
+3. Android uygulamasında iPhone'a bağlan.
+4. **Fiziksel klavyeyi iPhone'a aktar** ve/veya **Fiziksel fareyi iPhone'a aktar** anahtarını aç. Aktarım için Android uygulaması önde açık kalmalı.
+5. Klavyeyi ve fareyi Android tablete bağla; oyun iPhone'da açıkken kullan.
 
-## Kurulum
+## Oyun ve iOS sınırları
 
-Depodaki `iPhoneDesk.apk` dosyası önceden derlenmiş test paketidir. Android'de APK yüklemeye izin verip dosyayı açarak kur. Paket debug anahtarıyla imzalanmıştır; Play Store dağıtımı için uygun değildir.
+- Oyunların Bluetooth/harici klavye ve fare girdisini desteklemesi gerekir. Uygulama tuşları dokunmatik ekrana dönüştürmez; desteklemeyen oyunlar klavye ile kontrol edilemez.
+- Fare sol tık ve tekerlek girdilerini HID olarak gönderir. Sağ tuşu basılı tutup dikey sürüklemek kaydırma girdisi yollar; oyun veya uygulamanın bunu kabul etmesi gerekir.
+- iPhone ekranını Android tablete yansıtmaz ve iPhone'daki uygulamayı uzaktan tam ekrana geçiremez. Oyunu iPhone'da açıp iPhone ekranından gör.
+- Tablet üreticisinin Bluetooth HID Device profilini desteklemesi gerekir; her tablet desteklemez.
+- QR kod yalnızca eşleştirme yönergesini gösterir; eşleştirmeyi başlatmaz.
+- Türkçe klavye yerleşimi iPhone ayarlarına göre değişebilir.
 
-## Derleme
+## APK ve derleme
 
-Projeyi Android Studio'da aç veya JDK 17 ve Android SDK 34 kurulu ortamda çalıştır:
+Depodaki `iPhoneDesk.apk` test paketidir ve debug anahtarıyla imzalanır; Play Store dağıtımı için uygun değildir. Yeni sürüm yüklenmiyorsa önce eski debug imzalı uygulamayı kaldır.
+
+Android Studio'da projeyi aç veya JDK 17 ve Android SDK 34 bulunan ortamda çalıştır:
 
 ```sh
 ./gradlew :app:assembleRelease
 ```
 
-Üretilen APK: `app/build/outputs/apk/release/app-release.apk`
+Çıktı: `app/build/outputs/apk/release/app-release.apk`
 
 - Minimum Android: API 30 (Android 11)
 - Hedef Android: API 34
 - Android Gradle Plugin: 8.7.3
 - Kotlin: 2.0.21
-
-## Görünüm
-
-Şu an özel uygulama ikonu veya mağaza kapağı yok; Android varsayılan uygulama ikonunu kullanır.
+- Uygulama sürümü: 0.2.0
