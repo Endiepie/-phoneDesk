@@ -36,10 +36,14 @@ Depodaki `iPhoneDesk.apk` test paketidir ve debug anahtarıyla imzalanır; Play 
 Android Studio'da projeyi aç veya JDK 17 ve Android SDK 34 bulunan ortamda çalıştır:
 
 ```sh
-./gradlew :app:assembleRelease
+# macOS/Linux
+bash ./gradlew :app:assembleRelease
+
+# Windows
+gradlew.bat :app:assembleRelease
 ```
 
-Çıktı: `app/build/outputs/apk/release/app-release.apk`
+Çıktı: `app/build/outputs/apk/release/app-release.apk`. Kaynak değişiklikleri GitHub'a gönderildiğinde Actions da APK'yı derleyip depodaki `iPhoneDesk.apk` dosyasını günceller.
 
 - Minimum Android: API 30 (Android 11)
 - Hedef Android: API 34
