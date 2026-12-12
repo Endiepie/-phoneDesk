@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -36,6 +37,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import com.google.zxing.BarcodeFormat
@@ -63,6 +65,18 @@ class MainActivity : Activity() {
     private var showPairGuideAfterPermission = false
     private var forwardPhysicalKeyboard = false
     private var forwardPhysicalMouse = false
+    private var forwardPhysicalGamepad = false
+    private var rightDragCameraMode = true
+    private var mouseSensitivity = 1f
+    private var invertMouseY = false
+    private var physicalGamepadKeyButtons = 0
+    private var physicalGamepadHatButtons = 0
+    private var gamepadX = 0
+    private var gamepadY = 0
+    private var gamepadRx = 0
+    private var gamepadRy = 0
+    private var gamepadLeftTrigger = 0
+    private var gamepadRightTrigger = 0
     private val pressedKeyboardUsages = linkedSetOf<Int>()
     private val pressedModifierKeyCodes = linkedSetOf<Int>()
     private var lastPhysicalMouseX: Float? = null
@@ -75,6 +89,8 @@ class MainActivity : Activity() {
     private lateinit var deviceList: LinearLayout
     private lateinit var padView: TouchPadView
     private lateinit var textInput: EditText
+    private lateinit var gamepadStatusLabel: TextView
+    private lateinit var sensitivityLabel: TextView
 
     private val mouseDescriptor = byteArrayOf(
         0x05,0x01,0x09,0x02,0xA1.toByte(),0x01,0x85.toByte(),0x01,0x09,0x01,0xA1.toByte(),0x00,
@@ -87,14 +103,22 @@ class MainActivity : Activity() {
         0x15,0x00,0x25,0x01,0x75,0x01,0x95.toByte(),0x08,0x81.toByte(),0x02,0x95.toByte(),0x01,0x75,0x08,0x81.toByte(),0x03,
         0x95.toByte(),0x06,0x75,0x08,0x15,0x00,0x25,0x65,0x05,0x07,0x19,0x00,0x29,0x65,0x81.toByte(),0x00,0xC0.toByte()
     )
+    private val gamepadDescriptor = byteArrayOf(
+        0x05,0x01,0x09,0x05,0xA1.toByte(),0x01,0x85.toByte(),0x03,
+        0x05,0x09,0x19,0x01,0x29,0x10,0x15,0x00,0x25,0x01,0x75,0x01,0x95.toByte(),0x10,0x81.toByte(),0x02,
+        0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x33,0x09,0x34,
+        0x15,0x81.toByte(),0x25,0x7F,0x75,0x08,0x95.toByte(),0x04,0x81.toByte(),0x02,
+        0x09,0x32,0x09,0x35,0x15,0x00,0x26,0xFF.toByte(),0x00,0x75,0x08,0x95.toByte(),0x02,0x81.toByte(),0x02,
+        0xC0.toByte()
+    )
     private val hidDescriptor: ByteArray
-        get() = mouseDescriptor + keyboardDescriptor
+        get() = mouseDescriptor + keyboardDescriptor + gamepadDescriptor
 
     private val hidCallback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             runOnUiThread {
                 appRegistered = registered
-                setStatus(if (registered) "Bluetooth klavye/fare profili hazır" else "Bluetooth profili hazır değil")
+                setStatus(if (registered) "Bluetooth klavye/fare/kontrolcü profili hazır" else "Bluetooth profili hazır değil")
             }
         }
 
@@ -159,6 +183,10 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         bluetoothAdapter = BluetoothAdapter.getDefaultAdapter()
+        val preferences = getSharedPreferences("controls", MODE_PRIVATE)
+        rightDragCameraMode = preferences.getBoolean("right_drag_camera", true)
+        mouseSensitivity = preferences.getFloat("mouse_sensitivity", 1f).coerceIn(0.25f, 3f)
+        invertMouseY = preferences.getBoolean("invert_mouse_y", false)
         buildScreen()
         if (hasBluetoothPermission()) {
             startHidProfile()
@@ -179,10 +207,14 @@ class MainActivity : Activity() {
     override fun onPause() {
         clearPhysicalKeyboardState()
         clearPhysicalMouseState()
+        clearPhysicalGamepadState()
         super.onPause()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (forwardPhysicalGamepad && connected && isGamepadKeyEvent(event) && sendPhysicalGamepadKeyEvent(event)) {
+            return true
+        }
         val isHardwareKeyboard = event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
             event.isFromSource(InputDevice.SOURCE_KEYBOARD)
         if (forwardPhysicalKeyboard && connected && isHardwareKeyboard && sendPhysicalKeyboardEvent(event)) {
@@ -199,6 +231,12 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val isGamepadMotion = event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
+            event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        if (forwardPhysicalGamepad && connected && isGamepadMotion &&
+            event.actionMasked == MotionEvent.ACTION_MOVE && handlePhysicalGamepadMotion(event)) {
+            return true
+        }
         if (forwardPhysicalMouse && connected && isPhysicalMouseEvent(event) && handlePhysicalMouseEvent(event)) {
             return true
         }
@@ -243,6 +281,7 @@ class MainActivity : Activity() {
         }
         scroll.addView(column)
         setContentView(scroll)
+        val preferences = getSharedPreferences("controls", MODE_PRIVATE)
 
         val brand = TextView(this).apply {
             text = "CART3R  /  iPHONE DESK"
@@ -351,11 +390,115 @@ class MainActivity : Activity() {
             }
         }
         physicalInputCard.addView(physicalMouseSwitch)
+        val rightDragCameraSwitch = Switch(this).apply {
+            text = "Sağ tuş + sürükle: oyun kamerası"
+            setTextColor(white)
+            textSize = 14f
+            isChecked = rightDragCameraMode
+            setOnCheckedChangeListener { _, enabled ->
+                rightDragCameraMode = enabled
+                preferences.edit().putBoolean("right_drag_camera", enabled).apply()
+                rightDragScrollRemainder = 0f
+                sendMouseReport(physicalMouseButtons, 0, 0)
+                setStatus(if (enabled) "Sağ tuş sürükleme: kamera hareketi" else "Sağ tuş sürükleme: dikey kaydırma")
+            }
+        }
+        physicalInputCard.addView(rightDragCameraSwitch)
+        sensitivityLabel = label("Fare hassasiyeti " + (mouseSensitivity * 100f).roundToInt() + "%", 12f, muted)
+        physicalInputCard.addView(sensitivityLabel)
+        val sensitivitySeekBar = SeekBar(this).apply {
+            max = 275
+            progress = ((mouseSensitivity * 100f).roundToInt() - 25).coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    mouseSensitivity = (progress + 25) / 100f
+                    sensitivityLabel.text = "Fare hassasiyeti " + (mouseSensitivity * 100f).roundToInt() + "%"
+                    preferences.edit().putFloat("mouse_sensitivity", mouseSensitivity).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) { }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) { }
+            })
+        }
+        physicalInputCard.addView(sensitivitySeekBar)
+        val invertMouseYSwitch = Switch(this).apply {
+            text = "Fare Y eksenini ters çevir"
+            setTextColor(white)
+            textSize = 14f
+            isChecked = invertMouseY
+            setOnCheckedChangeListener { _, enabled ->
+                invertMouseY = enabled
+                preferences.edit().putBoolean("invert_mouse_y", enabled).apply()
+            }
+        }
+        physicalInputCard.addView(invertMouseYSwitch)
         physicalInputCard.addView(label(
-            "Sol tık: bas/tıkla · sağ tuşu basılı tutup dikey sürükle: kaydır · fare tekerleği: kaydır. Oyunların harici klavye/fare desteği değişir. Aktarım açıkken tablet uygulamasını dokunarak kullan.",
+            "Sol tık: bas/tıkla · sağ tuş + hareket: kamera modu açıkken bakış, kapalıyken dikey kaydırma · tekerlek: kaydırma. Hassasiyet ve Y yönü ayarlanabilir.",
             12f, muted
         ))
+        val releaseInputsButton = button("Basılı girdileri bırak", false)
+        releaseInputsButton.setOnClickListener {
+            clearPhysicalKeyboardState()
+            clearPhysicalMouseState()
+            clearPhysicalGamepadState()
+            setStatus("Basılı tuş ve düğmeler bırakıldı")
+        }
+        physicalInputCard.addView(releaseInputsButton, spaced())
         column.addView(physicalInputCard, spaced())
+
+        val controllerCard = card()
+        controllerCard.setPadding(dp(14), dp(12), dp(14), dp(12))
+        controllerCard.addView(label("PS / XBOX KOLU", 12f, red, true))
+        gamepadStatusLabel = label("Kontrolcü bekleniyor · tablete USB veya Bluetooth ile bağla", 12f, muted)
+        gamepadStatusLabel.setPadding(0, dp(6), 0, dp(4))
+        controllerCard.addView(gamepadStatusLabel)
+        val gamepadSwitch = Switch(this).apply {
+            text = "Tablet kontrolcüsünü iPhone'a aktar"
+            setTextColor(white)
+            textSize = 14f
+            setOnCheckedChangeListener { _, enabled ->
+                forwardPhysicalGamepad = enabled
+                if (!enabled) clearPhysicalGamepadState()
+                setStatus(
+                    if (enabled && connected) "Kontrolcü aktarımı açık · oyun desteği gerekir"
+                    else if (enabled) "Önce iPhone'u Bluetooth ile bağla"
+                    else "Kontrolcü aktarımı kapalı"
+                )
+            }
+        }
+        controllerCard.addView(gamepadSwitch)
+        controllerCard.addView(label(
+            "PS kolunu önce tabletin Bluetooth ayarlarında eşleştir veya USB ile tak. Aktarım deneysel; iPhone ve oyunun genel HID kolunu tanıması gerekir.",
+            12f, muted
+        ))
+        val bluetoothSettingsButton = button("Tablet Bluetooth ayarlarını aç", false)
+        bluetoothSettingsButton.setOnClickListener {
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+            } catch (_: Exception) {
+                setStatus("Bluetooth ayarları açılamadı")
+            }
+        }
+        controllerCard.addView(bluetoothSettingsButton, spaced())
+        column.addView(controllerCard, spaced())
+
+        column.addView(sectionHeader("EKRAN YANSITMA"))
+        val mirrorCard = card()
+        mirrorCard.setPadding(dp(14), dp(14), dp(14), dp(14))
+        mirrorCard.addView(label("Bu uygulama iPhone görüntüsünü tablete almıyor.", 15f, white, true))
+        mirrorCard.addView(label(
+            "iPhone'daki Ekran Yansıtma menüsü Apple TV, AirPlay uyumlu TV veya Mac gibi bir AirPlay alıcısı ister. Bu tablet sürümü AirPlay alıcısı değildir; görüntüyü uygulama içinde gösteremez.",
+            12f, muted
+        ))
+        val airPlayGuideButton = button("Apple'ın AirPlay kılavuzunu aç", false)
+        airPlayGuideButton.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://support.apple.com/guide/iphone/stream-video-and-audio-from-your-iphone-iphd668e80e6/ios")))
+            } catch (_: Exception) {
+                setStatus("Kılavuz açılmadı")
+            }
+        }
+        mirrorCard.addView(airPlayGuideButton, spaced())
+        column.addView(mirrorCard, spaced())
 
         val keyboardCard = card()
         keyboardCard.setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -379,7 +522,7 @@ class MainActivity : Activity() {
         val note = card()
         note.setPadding(dp(14), dp(14), dp(14), dp(14))
         note.addView(label(
-            "Tablete bağlı fiziksel klavye ve fare, Bluetooth HID üzerinden iPhone'a aktarılabilir; oyunların harici giriş desteği gerekir ve bu uygulama tuşları dokunma hareketine çeviremez. Fare sol tık ve sağ tuşla sürükleyerek kaydırma gönderir. iOS, üçüncü taraf Android uygulamalarının iPhone ekranını yansıtmasına izin vermez. AssistiveTouch'ı iPhone'da sen açmalısın.",
+            "Klavye, fare ve deneysel gamepad aktarımı Bluetooth HID kullanır; uygulama önde kalmalı ve oyunlar bu girdileri desteklemelidir. Uygulama girdileri ekrana dokunma hareketine dönüştürmez. iPhone görüntüsü AirPlay alıcısı olmadan bu tablette gösterilemez. AssistiveTouch'ı iPhone'da sen açmalısın.",
             13f, muted
         ))
         column.addView(note, spaced())
@@ -735,6 +878,120 @@ class MainActivity : Activity() {
         sendPhysicalKeyboardReport()
     }
 
+    private fun isGamepadKeyEvent(event: KeyEvent): Boolean =
+        event.isFromSource(InputDevice.SOURCE_GAMEPAD) ||
+            event.isFromSource(InputDevice.SOURCE_DPAD) ||
+            event.isFromSource(InputDevice.SOURCE_JOYSTICK)
+
+    private fun gamepadButtonIndex(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> 0
+        KeyEvent.KEYCODE_BUTTON_B -> 1
+        KeyEvent.KEYCODE_BUTTON_X -> 2
+        KeyEvent.KEYCODE_BUTTON_Y -> 3
+        KeyEvent.KEYCODE_BUTTON_L1 -> 4
+        KeyEvent.KEYCODE_BUTTON_R1 -> 5
+        KeyEvent.KEYCODE_BUTTON_L2 -> 6
+        KeyEvent.KEYCODE_BUTTON_R2 -> 7
+        KeyEvent.KEYCODE_BUTTON_SELECT -> 8
+        KeyEvent.KEYCODE_BUTTON_START -> 9
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 10
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 11
+        KeyEvent.KEYCODE_DPAD_UP -> 12
+        KeyEvent.KEYCODE_DPAD_DOWN -> 13
+        KeyEvent.KEYCODE_DPAD_LEFT -> 14
+        KeyEvent.KEYCODE_DPAD_RIGHT -> 15
+        else -> null
+    }
+
+    private fun sendPhysicalGamepadKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
+        val index = gamepadButtonIndex(event.keyCode) ?: return false
+        val mask = 1 shl index
+        physicalGamepadKeyButtons = if (event.action == KeyEvent.ACTION_DOWN) {
+            physicalGamepadKeyButtons or mask
+        } else {
+            physicalGamepadKeyButtons and mask.inv()
+        }
+        val deviceName = InputDevice.getDevice(event.deviceId)?.name ?: "Gamepad"
+        updateGamepadStatus(deviceName)
+        sendGamepadReport()
+        return true
+    }
+
+    private fun handlePhysicalGamepadMotion(event: MotionEvent): Boolean {
+        gamepadX = axisToHid(event.getAxisValue(MotionEvent.AXIS_X))
+        gamepadY = axisToHid(event.getAxisValue(MotionEvent.AXIS_Y))
+        gamepadRx = axisToHid(event.getAxisValue(MotionEvent.AXIS_RX))
+        gamepadRy = axisToHid(event.getAxisValue(MotionEvent.AXIS_RY))
+        gamepadLeftTrigger = triggerToHid(
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE)
+        )
+        gamepadRightTrigger = triggerToHid(
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_GAS)
+        )
+        var hat = 0
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        if (hatY < -0.5f) hat = hat or (1 shl 12)
+        if (hatY > 0.5f) hat = hat or (1 shl 13)
+        if (hatX < -0.5f) hat = hat or (1 shl 14)
+        if (hatX > 0.5f) hat = hat or (1 shl 15)
+        physicalGamepadHatButtons = hat
+        val deviceName = InputDevice.getDevice(event.deviceId)?.name ?: "Gamepad"
+        updateGamepadStatus(deviceName)
+        sendGamepadReport()
+        return true
+    }
+
+    private fun axisToHid(value: Float): Int {
+        if (value > -0.035f && value < 0.035f) return 0
+        return (value.coerceIn(-1f, 1f) * 127f).roundToInt().coerceIn(-127, 127)
+    }
+
+    private fun triggerToHid(primary: Float, fallback: Float): Int {
+        val value = if (primary != 0f) primary else fallback
+        val normalized = if (value < 0f) (value + 1f) / 2f else value
+        return (normalized.coerceIn(0f, 1f) * 255f).roundToInt()
+    }
+
+    private fun updateGamepadStatus(deviceName: String) {
+        if (::gamepadStatusLabel.isInitialized) gamepadStatusLabel.text = "Tablette algılandı: " + deviceName
+    }
+
+    private fun sendGamepadReport() {
+        val device = selectedDevice ?: return
+        if (!connected) return
+        val buttons = physicalGamepadKeyButtons or physicalGamepadHatButtons
+        try {
+            hidDevice?.sendReport(device, 3, byteArrayOf(
+                buttons.toByte(),
+                (buttons shr 8).toByte(),
+                gamepadX.toByte(),
+                gamepadY.toByte(),
+                gamepadRx.toByte(),
+                gamepadRy.toByte(),
+                gamepadLeftTrigger.toByte(),
+                gamepadRightTrigger.toByte()
+            ))
+        } catch (_: SecurityException) {
+            setStatus("Bluetooth izni gerekli")
+        }
+    }
+
+    private fun clearPhysicalGamepadState() {
+        physicalGamepadKeyButtons = 0
+        physicalGamepadHatButtons = 0
+        gamepadX = 0
+        gamepadY = 0
+        gamepadRx = 0
+        gamepadRy = 0
+        gamepadLeftTrigger = 0
+        gamepadRightTrigger = 0
+        sendGamepadReport()
+    }
+
     private fun isPhysicalMouseEvent(event: MotionEvent): Boolean =
         event.isFromSource(InputDevice.SOURCE_MOUSE) ||
             event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
@@ -793,6 +1050,7 @@ class MainActivity : Activity() {
         rightDragScrolling = hasRightButton || (preserveRightDrag && rightDragScrolling)
         var buttons = 0
         if (state and MotionEvent.BUTTON_PRIMARY != 0) buttons = buttons or 0x01
+        if (rightDragScrolling && rightDragCameraMode) buttons = buttons or 0x02
         if (state and MotionEvent.BUTTON_TERTIARY != 0) buttons = buttons or 0x04
         physicalMouseButtons = buttons
     }
@@ -817,7 +1075,7 @@ class MainActivity : Activity() {
         lastPhysicalMouseX = x
         lastPhysicalMouseY = y
         updatePhysicalMouseButtons(event.buttonState, preserveRightDrag = true)
-        if (rightDragScrolling) {
+        if (rightDragScrolling && !rightDragCameraMode) {
             if (dy != 0) sendRightDragScroll(dy)
             if (physicalMouseButtons != 0 && dx != 0) sendMouseReport(physicalMouseButtons, dx, 0)
         } else {
@@ -858,10 +1116,13 @@ class MainActivity : Activity() {
         val device = selectedDevice ?: return
         if (!connected) return
         try {
+            val scaledX = (dx * mouseSensitivity).roundToInt().coerceIn(-127, 127)
+            val directionY = if (invertMouseY) -1 else 1
+            val scaledY = (dy * mouseSensitivity * directionY).roundToInt().coerceIn(-127, 127)
             hidDevice?.sendReport(device, 1, byteArrayOf(
                 buttons.toByte(),
-                dx.coerceIn(-127, 127).toByte(),
-                dy.coerceIn(-127, 127).toByte(),
+                scaledX.toByte(),
+                scaledY.toByte(),
                 wheel.coerceIn(-127, 127).toByte()
             ))
         } catch (_: SecurityException) {
