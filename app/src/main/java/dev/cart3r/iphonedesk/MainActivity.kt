@@ -1171,6 +1171,7 @@ class MainActivity : Activity() {
             if (!connected) return true
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     lastX = event.x
                     lastY = event.y
                     down = true
@@ -1179,18 +1180,25 @@ class MainActivity : Activity() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (down) {
-                        val dx = ((event.x - lastX) * 1.5f).toInt()
-                        val dy = ((event.y - lastY) * 1.5f).toInt()
+                        val dx = ((event.x - lastX) * 1.5f).roundToInt()
+                        val dy = ((event.y - lastY) * 1.5f).roundToInt()
                         if (dx != 0 || dy != 0) sendMouseReport(1, dx, dy)
                         lastX = event.x
                         lastY = event.y
                     }
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     down = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
                     sendMouseReport(0, 0, 0)
                     performClick()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    down = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    sendMouseReport(0, 0, 0)
                     return true
                 }
             }

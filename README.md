@@ -10,7 +10,7 @@ Android 11+ tabletlerde iPhone için Bluetooth HID klavye/fare ve deneysel kontr
 - Fare sol tık, tekerlek ve ayarlanabilir hassasiyet
 - Sağ tuş sürükleme modu: oyun kamerası veya dikey kaydırma
 - Ters Y ekseni ve basılı girdileri bırak düğmesi
-- Dokunmatik kontrol yüzeyi ve özel uygulama ikonu
+- Dokunmatik kontrol yüzeyi (dikey sürükleme dış sayfanın kaydırmasını engeller) ve özel uygulama ikonu
 - PS/Xbox kontrolcüsünü tablet Bluetooth/USB girişi üzerinden aktarma denemesi
 - AirPlay yansıtma için açıklama ve Apple kılavuzu bağlantısı
 
@@ -54,4 +54,4 @@ gradlew.bat :app:assembleRelease
 - Hedef Android: API 34
 - Android Gradle Plugin: 8.7.3
 - Kotlin: 2.0.21
-- Uygulama sürümü: 0.4.0
+- Uygulama sürümü: 0.5.0
