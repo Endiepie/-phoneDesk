@@ -2,6 +2,7 @@ package app.cart3r.questbridge
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Environment
@@ -93,6 +94,8 @@ private enum class Page(val title: String, val glyph: String) {
 
 class MainActivity : ComponentActivity() {
     private lateinit var captureLauncher: ActivityResultLauncher<Intent>
+    private lateinit var nearbyLauncher: ActivityResultLauncher<String>
+    private var pendingDiscovery: ControlTransport? = null
     private var captureTransport: ControlTransport? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,6 +111,11 @@ class MainActivity : ComponentActivity() {
                 FrameRelay.sink = null
             }
         }
+        nearbyLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val pending = pendingDiscovery
+            pendingDiscovery = null
+            if (granted && pending != null) pending.discoverQuest(this)
+        }
         setContent { QuestBridgeApp(this) }
     }
 
@@ -116,6 +124,17 @@ class MainActivity : ComponentActivity() {
         FrameRelay.sink = { jpeg, width, height -> transport.sendFrame(jpeg, width, height) }
         val manager = getSystemService(MediaProjectionManager::class.java)
         captureLauncher.launch(manager.createScreenCaptureIntent())
+    }
+
+    fun discoverQuest(transport: ControlTransport) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDiscovery = transport
+            nearbyLauncher.launch(android.Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            transport.discoverQuest(this)
+        }
     }
 
     fun stopQuestCapture() {
@@ -304,7 +323,7 @@ private fun QuestBridgeApp(activity: MainActivity) {
                             activity, transport, connectionStatus, lastInput, pairCode,
                             onNewCode = { transport.stop(); connectionStatus = "Yeni kod hazır"; pairCode = newPairCode() }
                         )
-                        Page.SCREEN -> ScreenPage(activity, transport, connectionStatus, screenStatus, screenBitmap)
+                        Page.SCREEN -> ScreenPage(activity, transport, connectionStatus, screenStatus, screenBitmap, pairCode)
                     }
                 }
                 NavigationBar(containerColor = Color(0xFF100D12)) {
@@ -502,7 +521,7 @@ private fun PairPage(
         Text("Başlık IP: ${localIp ?: "Wi‑Fi IP bulunamadı"}", color = SoftWhite, fontWeight = FontWeight.Bold)
         Text("Eşleştirme kodu: $pairCode", color = Red, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { transport.startReceiver(pairCode) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) {
+            Button(onClick = { transport.startReceiver(pairCode, activity) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) {
                 Text("Bu cihaz alıcı olsun")
             }
             OutlinedButton(onClick = onNewCode) { Text("Yeni kod") }
@@ -589,7 +608,8 @@ private fun ScreenPage(
     transport: ControlTransport,
     connection: String,
     status: String,
-    bitmap: ImageBitmap?
+    bitmap: ImageBitmap?,
+    pairCode: String
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -618,7 +638,12 @@ private fun ScreenPage(
             }
         }
         Button(
-            onClick = { activity.startQuestCapture(transport) },
+            onClick = { activity.discoverQuest(transport) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Red)
+        ) { Text("Quest'i otomatik bul ve bağlan") }
+        Button(
+            onClick = { transport.startReceiver(pairCode, activity); activity.startQuestCapture(transport) },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Red)
         ) { Text("Bu Quest'ten ekran paylaş") }
@@ -626,7 +651,7 @@ private fun ScreenPage(
             Text("Paylaşımı durdur", color = Red)
         }
         Text(
-            "Quest tarafında Android ekran paylaşım iznini onayla. Telefonda aynı Wi‑Fi ağına bağlanıp Eşleştir bölümünden Quest'e bağlan.",
+            "Paylaşım izni Quest ekranını yakalar, telefon ekranını değil. Bu düğmeye Quest üzerinde bas; telefonda Quest'i otomatik bul düğmesini kullan.",
             color = Muted, fontSize = 12.sp, lineHeight = 18.sp
         )
     }
