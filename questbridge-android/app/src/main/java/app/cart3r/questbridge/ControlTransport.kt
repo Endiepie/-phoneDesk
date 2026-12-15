@@ -5,6 +5,7 @@ import android.os.Looper
 import org.java_websocket.WebSocket
 import org.java_websocket.client.WebSocketClient
 import org.java_websocket.handshake.ClientHandshake
+import org.java_websocket.handshake.ServerHandshake
 import org.java_websocket.server.WebSocketServer
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -76,7 +77,7 @@ class ControlTransport(
         try {
             val uri = URI("ws://$address:${PORT}/?code=$pin")
             val outgoing = object : WebSocketClient(uri) {
-                override fun onOpen(handshakedata: ClientHandshake) {
+                override fun onOpen(handshakedata: ServerHandshake) {
                     status("Başlığa bağlandı")
                 }
                 override fun onMessage(message: String) {
