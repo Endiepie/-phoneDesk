@@ -12,8 +12,8 @@ android {
         applicationId = "app.cart3r.questbridge"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildFeatures {
@@ -38,6 +38,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("org.jsoup:jsoup:1.18.3")
-    implementation("org.java-websocket:Java-WebSocket:1.5.7")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -1,36 +1,27 @@
 package app.cart3r.questbridge
 
-import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import app.cart3r.questbridge.adb.AdbSideloadProgress
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Environment
-import android.util.Base64
-import android.graphics.BitmapFactory
-import android.content.Context
-import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,13 +36,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,22 +48,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.json.JSONObject
 import java.io.File
-import java.net.Inet4Address
-import java.security.SecureRandom
 import android.os.Handler
 import android.os.Looper
 
@@ -86,115 +65,86 @@ private val SoftWhite = Color(0xFFF8F4F7)
 
 private enum class Page(val title: String, val glyph: String) {
     UPDATE("Yazılım", "⬇"),
-    REMOTE("Kumanda", "◎"),
     DOWNLOADS("İndirilenler", "▤"),
-    PAIR("Eşleştir", "⌁"),
-    SCREEN("Ekran", "▣")
+    INSTALL("Quest'e kur", "⚙")
 }
 
 class MainActivity : ComponentActivity() {
-    private lateinit var captureLauncher: ActivityResultLauncher<Intent>
-    private lateinit var nearbyLauncher: ActivityResultLauncher<String>
-    private var pendingDiscovery: ControlTransport? = null
-    private var captureTransport: ControlTransport? = null
+    private lateinit var usbInstaller: QuestUsbInstaller
+    private lateinit var usbManager: UsbManager
+    private var pendingUsbInstall: (() -> Unit)? = null
+    private var pendingUsbDenied: (() -> Unit)? = null
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            val granted = intent?.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) == true
+            val action = pendingUsbInstall
+            val denied = pendingUsbDenied
+            pendingUsbInstall = null
+            pendingUsbDenied = null
+            if (granted) action?.invoke() else denied?.invoke()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val data = result.data
-            if (result.resultCode == RESULT_OK && data != null) {
-                val serviceIntent = Intent(this, ScreenCaptureService::class.java)
-                    .putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
-                    .putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent)
-            } else {
-                FrameRelay.sink = null
-            }
-        }
-        nearbyLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val pending = pendingDiscovery
-            pendingDiscovery = null
-            if (granted && pending != null) pending.discoverQuest(this)
-        }
+        usbInstaller = QuestUsbInstaller(this)
+        usbManager = getSystemService(UsbManager::class.java)
+        val usbFilter = IntentFilter(ACTION_USB_PERMISSION)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, android.content.Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(usbPermissionReceiver, usbFilter)
+
         setContent { QuestBridgeApp(this) }
     }
 
-    fun startQuestCapture(transport: ControlTransport) {
-        captureTransport = transport
-        FrameRelay.sink = { jpeg, width, height -> transport.sendFrame(jpeg, width, height) }
-        val manager = getSystemService(MediaProjectionManager::class.java)
-        captureLauncher.launch(manager.createScreenCaptureIntent())
-    }
+    fun questAdbUsbDevices(): List<UsbDevice> = usbInstaller.findAdbDevices()
 
-    fun discoverQuest(transport: ControlTransport) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
-        ) {
-            pendingDiscovery = transport
-            nearbyLauncher.launch(android.Manifest.permission.NEARBY_WIFI_DEVICES)
-        } else {
-            transport.discoverQuest(this)
+    fun startQuestInstall(
+        device: UsbDevice,
+        file: File,
+        onStatus: (String) -> Unit,
+        onProgress: (AdbSideloadProgress) -> Unit,
+        onFinished: (Boolean, String) -> Unit
+    ) {
+        val startTransfer = {
+            usbInstaller.installFromRecovery(
+                device = device,
+                firmwareZip = file,
+                onStatus = { message -> runOnUiThread { onStatus(message) } },
+                onProgress = { progress -> runOnUiThread { onProgress(progress) } },
+                onFinished = { success, message -> runOnUiThread { onFinished(success, message) } }
+            )
         }
-    }
+        if (usbManager.hasPermission(device)) {
+            startTransfer()
+            return
+        }
 
-    fun stopQuestCapture() {
-        FrameRelay.sink = null
-        startService(Intent(this, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_STOP))
+        pendingUsbInstall = startTransfer
+        pendingUsbDenied = { onFinished(false, "USB erişim izni verilmedi.") }
+        val permissionIntent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+        val pendingIntent = PendingIntent.getBroadcast(
+            this, device.deviceId, permissionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        usbManager.requestPermission(device, pendingIntent)
+        onStatus("Android'in Quest USB erişim iznini bekliyor…")
     }
 
     override fun onDestroy() {
-        stopQuestCapture()
+        runCatching { unregisterReceiver(usbPermissionReceiver) }
         super.onDestroy()
     }
 
-    fun dispatchRemoteTap(x: Float, y: Float) {
-        val width = window.decorView.width.toFloat().coerceAtLeast(1f)
-        val height = window.decorView.height.toFloat().coerceAtLeast(1f)
-        val now = SystemClock.uptimeMillis()
-        val px = x.coerceIn(0f, 1f) * width
-        val py = y.coerceIn(0f, 1f) * height
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, px, py, 0)
-        dispatchTouchEvent(down)
-        down.recycle()
-        window.decorView.postDelayed({
-            val upTime = SystemClock.uptimeMillis()
-            val up = MotionEvent.obtain(now, upTime, MotionEvent.ACTION_UP, px, py, 0)
-            dispatchTouchEvent(up)
-            up.recycle()
-        }, 70)
+    private companion object {
+        const val ACTION_USB_PERMISSION = "app.cart3r.questbridge.USB_PERMISSION"
     }
 
-    fun dispatchRemoteSwipe(x1: Float, y1: Float, x2: Float, y2: Float) {
-        val width = window.decorView.width.toFloat().coerceAtLeast(1f)
-        val height = window.decorView.height.toFloat().coerceAtLeast(1f)
-        val down = SystemClock.uptimeMillis()
-        val fromX = x1.coerceIn(0f, 1f) * width
-        val fromY = y1.coerceIn(0f, 1f) * height
-        val toX = x2.coerceIn(0f, 1f) * width
-        val toY = y2.coerceIn(0f, 1f) * height
-        val downEvent = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, fromX, fromY, 0)
-        dispatchTouchEvent(downEvent)
-        downEvent.recycle()
-        val move = SystemClock.uptimeMillis()
-        val moveEvent = MotionEvent.obtain(down, move, MotionEvent.ACTION_MOVE, toX, toY, 0)
-        dispatchTouchEvent(moveEvent)
-        moveEvent.recycle()
-        val up = SystemClock.uptimeMillis()
-        val upEvent = MotionEvent.obtain(down, up, MotionEvent.ACTION_UP, toX, toY, 0)
-        dispatchTouchEvent(upEvent)
-        upEvent.recycle()
-    }
-
-    fun dispatchRemoteBack() {
-        runOnUiThread { onBackPressedDispatcher.onBackPressed() }
-    }
 }
 
 @Composable
 private fun QuestBridgeApp(activity: MainActivity) {
     var page by remember { mutableStateOf(Page.UPDATE) }
-    var connectionStatus by remember { mutableStateOf("Bağlı değil") }
-    var lastInput by remember { mutableStateOf("") }
     var catalog by remember { mutableStateOf(emptyList<FirmwareRelease>()) }
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf("") }
@@ -206,39 +156,12 @@ private fun QuestBridgeApp(activity: MainActivity) {
     var downloadStarted by remember { mutableStateOf(0L) }
     var savedFile by remember { mutableStateOf<File?>(null) }
     var downloadFiles by remember { mutableStateOf(emptyList<File>()) }
-    var screenBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    var screenStatus by remember { mutableStateOf("Henüz görüntü alınmadı") }
-    var pairCode by remember { mutableStateOf(newPairCode()) }
+    var installFile by remember { mutableStateOf<File?>(null) }
+    var installMessage by remember { mutableStateOf("Quest'i Recovery sideload moduna alıp USB ile bağla.") }
+    var installProgress by remember { mutableStateOf<AdbSideloadProgress?>(null) }
+    var usbDevices by remember { mutableStateOf(emptyList<UsbDevice>()) }
+    var selectedUsb by remember { mutableStateOf<UsbDevice?>(null) }
     val main = remember { Handler(Looper.getMainLooper()) }
-    val transport = remember(activity) {
-        ControlTransport(
-            onStatus = { connectionStatus = it },
-            onInput = { message ->
-                lastInput = message.optString("type", "komut")
-                when (message.optString("type")) {
-                    "tap" -> activity.dispatchRemoteTap(message.optDouble("x").toFloat(), message.optDouble("y").toFloat())
-                    "swipe" -> activity.dispatchRemoteSwipe(
-                        message.optDouble("x1").toFloat(), message.optDouble("y1").toFloat(),
-                        message.optDouble("x2").toFloat(), message.optDouble("y2").toFloat()
-                    )
-                    "back" -> { page = Page.UPDATE; lastInput = "Geri" }
-                    "screen_frame" -> {
-                        runCatching {
-                            val bytes = Base64.decode(message.getString("data"), Base64.NO_WRAP)
-                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            if (bitmap != null) {
-                                screenBitmap = bitmap.asImageBitmap()
-                                screenStatus = "Quest görüntüsü canlı"
-                            }
-                        }
-                    }
-                    "stream_stopped" -> screenStatus = "Quest paylaşımı durdu"
-                }
-            }
-        )
-    }
-    DisposableEffect(transport) { onDispose { transport.stop(); FrameRelay.sink = null } }
-
     fun refreshDownloadFiles() {
         val folder = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: File(activity.filesDir, "downloads")
@@ -284,9 +207,11 @@ private fun QuestBridgeApp(activity: MainActivity) {
             },
             onComplete = { file ->
                 savedFile = file
+                installFile = file
                 refreshDownloadFiles()
                 downloadProgress = 1f
                 downloadText = "İndirildi; arşiv SHA-256 değeri eşleşti"
+                page = Page.INSTALL
             },
             onError = { error ->
                 downloadText = "İndirme hatası: $error"
@@ -294,7 +219,36 @@ private fun QuestBridgeApp(activity: MainActivity) {
         )
     }
 
+    val startInstall: () -> Unit = {
+        val file = installFile
+        val device = selectedUsb
+        if (file != null && device != null) {
+            installMessage = "USB bağlantısı hazırlanıyor…"
+            installProgress = null
+            activity.startQuestInstall(
+                device = device,
+                file = file,
+                onStatus = { installMessage = it },
+                onProgress = { installProgress = it },
+                onFinished = { success, message ->
+                    installMessage = if (success) {
+                        "ZIP Quest'e gönderildi. Recovery ekranındaki doğrulama/kurulum bitsin; başlık yeniden başlayabilir."
+                    } else {
+                        "Kurulum tamamlanmadı: $message"
+                    }
+                }
+            )
+        }
+    }
+
     LaunchedEffect(Unit) { reloadCatalog(); refreshDownloadFiles() }
+    LaunchedEffect(page) {
+        if (page == Page.INSTALL) {
+            val found = activity.questAdbUsbDevices()
+            usbDevices = found
+            selectedUsb = found.firstOrNull()
+        }
+    }
 
     MaterialTheme(colorScheme = darkColorScheme(
         primary = Red,
@@ -311,19 +265,41 @@ private fun QuestBridgeApp(activity: MainActivity) {
                     when (page) {
                         Page.UPDATE -> UpdatePage(
                             catalog, catalogLoading, catalogError, selected, reloadCatalog,
-                            { selected = it }, startDownload, downloadText, downloadProgress
+                            { selected = it }, startDownload, downloadText, downloadProgress,
+                            savedFile, { file -> installFile = file; page = Page.INSTALL }
                         )
-                        Page.REMOTE -> RemotePage(transport, connectionStatus)
                         Page.DOWNLOADS -> DownloadsPage(
                             downloadText, downloadProgress, downloadReceived, downloadTotal,
                             downloadStarted, downloadFiles,
-                            onDelete = { file -> if (file.delete()) refreshDownloadFiles() }
+                            onDelete = {
+                                if (file.delete()) {
+                                    if (installFile?.absolutePath == file.absolutePath) installFile = null
+                                    refreshDownloadFiles()
+                                }
+                            },
+                            onInstall = { file -> installFile = file; page = Page.INSTALL }
                         )
-                        Page.PAIR -> PairPage(
-                            activity, transport, connectionStatus, lastInput, pairCode,
-                            onNewCode = { transport.stop(); connectionStatus = "Yeni kod hazır"; pairCode = newPairCode() }
+                        Page.INSTALL -> InstallPage(
+                            files = downloadFiles,
+                            selectedFile = installFile,
+                            devices = usbDevices,
+                            selectedDevice = selectedUsb,
+                            status = installMessage,
+                            progress = installProgress,
+                            onSelectFile = { installFile = it },
+                            onScan = {
+                                val found = activity.questAdbUsbDevices()
+                                usbDevices = found
+                                selectedUsb = found.firstOrNull()
+                                installMessage = if (found.isEmpty()) {
+                                    "Quest görünmedi. Recovery'de “Sideload update / Apply update from ADB” seç ve OTG veri kablosunu bağla."
+                                } else {
+                                    "${found.size} USB ADB cihazı bulundu."
+                                }
+                            },
+                            onSelectDevice = { selectedUsb = it },
+                            onStartInstall = startInstall
                         )
-                        Page.SCREEN -> ScreenPage(activity, transport, connectionStatus, screenStatus, screenBitmap, pairCode)
                     }
                 }
                 NavigationBar(containerColor = Color(0xFF100D12)) {
@@ -368,7 +344,9 @@ private fun UpdatePage(
     onSelect: (FirmwareRelease) -> Unit,
     onDownload: (FirmwareRelease) -> Unit,
     downloadText: String,
-    progress: Float
+    progress: Float,
+    savedFile: File?,
+    onInstall: (File) -> Unit
 ) {
     val context = LocalContext.current
     Column(
@@ -376,7 +354,7 @@ private fun UpdatePage(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Yazılım merkezi", color = SoftWhite, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Text("Quest 3 arşiv sürümleri · indirmeden sonra SHA-256 kontrolü", color = Muted)
+        Text("Quest 3 OTA paketleri · indirince SHA-256 doğrulanır, sonra Quest'e kurulur", color = Muted)
         InfoCard(
             "Güncel sürümü kontrol et",
             "Başlığın resmi güncellemesi Meta'nın kendi aracıyla yapılır.",
@@ -430,120 +408,143 @@ private fun UpdatePage(
                 Text(downloadText, color = Muted, fontSize = 12.sp)
             }
         }
+        savedFile?.let { file ->
+            InfoCard("ZIP hazır", "${file.name} · SHA-256 doğrulandı", "Quest'e kur") { onInstall(file) }
+        }
         Text(
-            "Bu arşiv Meta'nın resmi dağıtım aracı değildir. ZIP indirmek başlığa kurmaz; sürüm düşürme veya yanlış paket cihazı kullanılamaz hale getirebilir.",
+            "Arşivdeki paketler artımlı OTA'dır. İndirmek tek başına kurmaz; Quest'e kurmak için “Quest'e kur” bölümünde Recovery/ADB sideload kullanılır.",
             color = Muted, fontSize = 12.sp, lineHeight = 18.sp
         )
     }
 }
 
 @Composable
-private fun RemotePage(transport: ControlTransport, status: String) {
-    var padSize by remember { mutableStateOf(IntSize.Zero) }
-    var dragStart by remember { mutableStateOf(Offset.Zero) }
-    var dragEnd by remember { mutableStateOf(Offset.Zero) }
+private fun InstallPage(
+    files: List<File>,
+    selectedFile: File?,
+    devices: List<UsbDevice>,
+    selectedDevice: UsbDevice?,
+    status: String,
+    progress: AdbSideloadProgress?,
+    onSelectFile: (File) -> Unit,
+    onScan: () -> Unit,
+    onSelectDevice: (UsbDevice) -> Unit,
+    onStartInstall: () -> Unit
+) {
+    var confirmInstall by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Dokunmatik kumanda", color = SoftWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text(status, color = if (status.contains("bağlandı", true)) Color(0xFF66E0A3) else Muted)
-        Surface(
-            Modifier.fillMaxWidth().height(280.dp)
-                .onSizeChanged { padSize = it }
-                .pointerInput(padSize) {
-                    detectTapGestures { point ->
-                        if (padSize.width > 0 && padSize.height > 0) {
-                            transport.sendTap(point.x / padSize.width, point.y / padSize.height)
+        Text("Quest 3 sistemini kur", color = SoftWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Seçilen OTA ZIP USB üzerinden Quest Recovery'ye gönderilir.", color = Muted)
+
+        Text("1 · Firmware ZIP", color = SoftWhite, fontWeight = FontWeight.Bold)
+        if (files.isEmpty()) {
+            Text("Önce Yazılım bölümünden Quest 3 paketini indir.", color = Muted)
+        } else {
+            files.forEach { file ->
+                val isSelected = selectedFile?.absolutePath == file.absolutePath
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = if (isSelected) Color(0xFF25131A) else Panel),
+                    border = BorderStroke(1.dp, if (isSelected) Red else Color(0xFF30232B)),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(file.name, color = SoftWhite, fontWeight = FontWeight.Bold)
+                            Text(formatBytes(file.length()), color = Muted, fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { onSelectFile(file) }) {
+                            Text(if (isSelected) "Seçildi" else "Seç")
                         }
                     }
                 }
-                .pointerInput(padSize) {
-                    detectDragGestures(
-                        onDragStart = { dragStart = it; dragEnd = it },
-                        onDragEnd = {
-                            if (padSize.width > 0 && padSize.height > 0) {
-                                transport.sendSwipe(
-                                    dragStart.x / padSize.width, dragStart.y / padSize.height,
-                                    dragEnd.x / padSize.width, dragEnd.y / padSize.height
-                                )
-                            }
+            }
+        }
+
+        Text("2 · Quest 3'ü Recovery'ye al", color = SoftWhite, fontWeight = FontWeight.Bold)
+        InfoCard(
+            "Başlıkta yapılacaklar",
+            "Quest'i tamamen kapat. Güç + ses kısma tuşlarını tutup Recovery menüsünü aç. “Sideload update” veya “Apply update from ADB” satırını ses tuşlarıyla seçip güç tuşuna bas. Sonra Quest'i veri aktarabilen USB-C/OTG kablosuyla bu telefona bağla.",
+            null
+        ) {}
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("3 · USB cihazı seç", color = SoftWhite, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onScan) { Text("Quest'i tara") }
+        }
+        if (devices.isEmpty()) {
+            Text("Henüz Recovery ADB cihazı görünmüyor. OTG adaptörü gerekebilir.", color = Muted, fontSize = 13.sp)
+        } else {
+            devices.forEach { device ->
+                val label = if (device.vendorId == 0x2833) "Meta Quest" else "USB ADB cihazı"
+                val product = runCatching { device.productName }.getOrNull()?.takeIf { it.isNotBlank() }
+                val selected = selectedDevice?.deviceName == device.deviceName
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFF25131A) else Panel),
+                    border = BorderStroke(1.dp, if (selected) Red else Color(0xFF30232B)),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(product ?: label, color = SoftWhite, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${label} · VID ${device.vendorId.toString(16).padStart(4, '0')} / PID ${device.productId.toString(16).padStart(4, '0')}",
+                                color = Muted, fontSize = 11.sp
+                            )
                         }
-                    ) { change, _ -> dragEnd = change.position; change.consume() }
-                },
-            shape = RoundedCornerShape(26.dp),
-            color = Color(0xFF121015),
-            border = BorderStroke(1.dp, Color(0xFF48202B))
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("DOKUN · SÜRÜKLE", color = Muted, fontSize = 13.sp, letterSpacing = 1.5.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Text("◎", color = Red, fontSize = 42.sp)
-                    Text("Gönderilen hareket QuestBridge penceresine gider.", color = Muted, fontSize = 11.sp)
+                        OutlinedButton(onClick = { onSelectDevice(device) }) {
+                            Text(if (selected) "Seçildi" else "Seç")
+                        }
+                    }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { transport.sendBack() }, modifier = Modifier.weight(1f)) { Text("Geri") }
-            Button(onClick = { transport.sendTap(0.5f, 0.5f) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Red)) {
-                Text("Dokun")
-            }
-        }
-        Text("Başlıkta Eşleştir bölümünden alıcıyı başlat; telefonda aynı IP ve kodu gir.", color = Muted, fontSize = 12.sp)
-    }
-}
 
-@Composable
-private fun PairPage(
-    activity: Activity,
-    transport: ControlTransport,
-    status: String,
-    lastInput: String,
-    pairCode: String,
-    onNewCode: () -> Unit
-) {
-    var host by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    val localIp = remember { findLocalIpv4(activity) }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("Cihaz eşleştir", color = SoftWhite, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Text("İki cihazda da QuestBridge açık ve aynı Wi‑Fi ağında olmalı.", color = Muted)
-        InfoCard("Bağlantı", status, null) {}
-        InfoCard(
-            "Başlık alıcısı",
-            "Quest'te bu APK'yı açıp alıcıyı başlat. Telefonun bağlanması için uygulama başlıkta açık kalmalı.",
-            null
-        ) {}
-        Text("Başlık IP: ${localIp ?: "Wi‑Fi IP bulunamadı"}", color = SoftWhite, fontWeight = FontWeight.Bold)
-        Text("Eşleştirme kodu: $pairCode", color = Red, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { transport.startReceiver(pairCode, activity) }, colors = ButtonDefaults.buttonColors(containerColor = Red)) {
-                Text("Bu cihaz alıcı olsun")
-            }
-            OutlinedButton(onClick = onNewCode) { Text("Yeni kod") }
+        Text("Durum: $status", color = if (status.contains("tamam", true) || status.contains("gönderildi", true)) Color(0xFF66E0A3) else Muted, fontSize = 13.sp)
+        progress?.let {
+            LinearProgressIndicator(
+                progress = (it.percent / 100f).coerceIn(0f, 1f),
+                modifier = Modifier.fillMaxWidth(),
+                color = Red
+            )
+            Text("${it.percent}% · ${formatBytes(it.uniqueBytesSent)} / ${formatBytes(it.totalBytes)} · ${it.statusMessage}", color = Muted, fontSize = 12.sp)
         }
-        OutlinedTextField(
-            value = host, onValueChange = { host = it }, label = { Text("Başlık IP adresi") },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = code, onValueChange = { code = it.filter(Char::isDigit).take(6) },
-            label = { Text("6 haneli kod") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+
+        Text(
+            "Uyarı: Arşivdeki paket artımlı OTA olabilir ve yalnızca uygun mevcut Quest sürümüne uygulanır. Recovery paketi reddedebilir. Bu, Meta'nın resmi güncelleme aracı dışındaki bir kurulum yoludur; başlamadan verilerini yedekle, şarjı yüksek tut ve aktarım sırasında kabloyu çıkarma.",
+            color = Muted, fontSize = 12.sp, lineHeight = 18.sp
         )
         Button(
-            onClick = { transport.connect(host, code) },
-            enabled = host.isNotBlank() && code.length == 6,
+            onClick = { confirmInstall = true },
+            enabled = selectedFile != null && selectedDevice != null &&
+                progress?.state != app.cart3r.questbridge.adb.AdbSideloadState.SENDING &&
+                progress?.state != app.cart3r.questbridge.adb.AdbSideloadState.INSTALLING_ON_DEVICE,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Red)
-        ) { Text("Başlığa bağlan") }
-        if (lastInput.isNotBlank()) Text("Son kumanda hareketi: $lastInput", color = Muted)
-        Text(
-            "Bu kumanda QuestBridge'in açık penceresindeki dokunmaları aktarır; Quest ana menüsünü veya başka oyunları kontrol etmez.",
-            color = Muted, fontSize = 12.sp, lineHeight = 18.sp
+        ) { Text("Quest'e sistemi kur") }
+    }
+
+    if (confirmInstall) {
+        AlertDialog(
+            onDismissRequest = { confirmInstall = false },
+            title = { Text("Quest 3'e güncelleme gönderilsin mi?") },
+            text = { Text("${selectedFile?.name ?: "ZIP"} dosyası Recovery üzerinden Quest'e gönderilecek. Sürüm uyumsuzsa Recovery reddedebilir.") },
+            confirmButton = {
+                TextButton(onClick = { confirmInstall = false; onStartInstall() }) { Text("Gönder ve kur") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmInstall = false }) { Text("Vazgeç") }
+            }
         )
     }
 }
@@ -556,7 +557,8 @@ private fun DownloadsPage(
     total: Long,
     started: Long,
     files: List<File>,
-    onDelete: (File) -> Unit
+    onDelete: (File) -> Unit,
+    onInstall: (File) -> Unit
 ) {
     var pendingDelete by remember { mutableStateOf<File?>(null) }
     val elapsed = if (started > 0L) ((SystemClock.elapsedRealtime() - started) / 1000L).coerceAtLeast(1L) else 0L
@@ -580,8 +582,13 @@ private fun DownloadsPage(
                         Text(file.name, color = SoftWhite, fontWeight = FontWeight.Bold)
                         Text(formatBytes(file.length()), color = Muted, fontSize = 12.sp)
                     }
-                    OutlinedButton(onClick = { pendingDelete = file }, border = BorderStroke(1.dp, Red)) {
-                        Text("Sil", color = Red)
+                    Column(horizontalAlignment = Alignment.End) {
+                        OutlinedButton(onClick = { onInstall(file) }, border = BorderStroke(1.dp, Red)) {
+                            Text("Quest'e kur", color = Red)
+                        }
+                        OutlinedButton(onClick = { pendingDelete = file }, border = BorderStroke(1.dp, Red)) {
+                            Text("Sil", color = Red)
+                        }
                     }
                 }
             }
@@ -598,61 +605,6 @@ private fun DownloadsPage(
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text("Vazgeç") }
             }
-        )
-    }
-}
-
-@Composable
-private fun ScreenPage(
-    activity: MainActivity,
-    transport: ControlTransport,
-    connection: String,
-    status: String,
-    bitmap: ImageBitmap?,
-    pairCode: String
-) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Quest ekranı", color = SoftWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Bağlantı: $connection", color = Muted, fontSize = 12.sp)
-        Text(status, color = if (bitmap != null) Color(0xFF66E0A3) else Muted)
-        Surface(
-            Modifier.fillMaxWidth().height(290.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF121015),
-            border = BorderStroke(1.dp, Color(0xFF48202B))
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = "Meta Quest 3 canlı ekran görüntüsü",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
-                )
-            } else {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("Görüntü bekleniyor\nÖnce Quest'te paylaşımı başlat.", color = Muted)
-                }
-            }
-        }
-        Button(
-            onClick = { activity.discoverQuest(transport) },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Red)
-        ) { Text("Quest'i otomatik bul ve bağlan") }
-        Button(
-            onClick = { transport.startReceiver(pairCode, activity); activity.startQuestCapture(transport) },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Red)
-        ) { Text("Bu Quest'ten ekran paylaş") }
-        OutlinedButton(onClick = { activity.stopQuestCapture() }, modifier = Modifier.fillMaxWidth()) {
-            Text("Paylaşımı durdur", color = Red)
-        }
-        Text(
-            "Paylaşım izni Quest ekranını yakalar, telefon ekranını değil. Bu düğmeye Quest üzerinde bas; telefonda Quest'i otomatik bul düğmesini kullan.",
-            color = Muted, fontSize = 12.sp, lineHeight = 18.sp
         )
     }
 }
@@ -675,19 +627,6 @@ private fun InfoCard(title: String, detail: String, action: String? = null, onCl
         }
     }
 }
-
-private fun findLocalIpv4(context: Context): String? {
-    return try {
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val properties = manager.getLinkProperties(manager.activeNetwork) ?: return null
-        properties.linkAddresses
-            .mapNotNull { it.address as? Inet4Address }
-            .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
-            ?.hostAddress
-    } catch (_: Exception) { null }
-}
-
-private fun newPairCode(): String = (100000 + SecureRandom().nextInt(900000)).toString()
 
 private fun formatBytes(value: Long): String {
     if (value <= 0L) return "—"

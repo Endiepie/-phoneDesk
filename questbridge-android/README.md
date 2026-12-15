@@ -1,24 +1,27 @@
 # QuestBridge
 
-Android 11+ için Kotlin + Jetpack Compose uygulaması. Aynı APK telefon ve Quest cihazında açılabilir.
+Android 11–16 APK for Meta Quest 3 firmware downloads and recovery sideload installation.
 
-## Şu an çalışan akışlar
+## Firmware flow
 
-- Firmware arşivinden Quest 3 sürüm satırlarını HTTPS üzerinden yükleme
-- ZIP dosyasını indirme, yüzde ve tahmini kalan süreyi gösterme
-- İndirilen paketin SHA-256 değerini arşivdeki değerle karşılaştırıp uyuşmazlıkta dosyayı silme
-- Aynı yerel ağda 6 haneli kod ve IP ile WebSocket eşleştirmesi
-- Quest MediaProjection izniyle Quest görüntüsünü JPEG kareleri olarak bağlı telefona aktarma
-- İndirilen ZIP dosyalarını listeden silme
-- Kumanda dokunuşu/sürüklemesi ve Geri komutunu alıcıdaki QuestBridge ekranına aktarma
-- Meta'nın resmi yazılım güncelleme bilgi sayfasına bağlantı
+- Loads Quest 3 OTA archive entries and selects the newest package by default.
+- Downloads the ZIP with percentage and remaining-time display, then verifies the archive SHA-256.
+- Lists downloaded ZIPs, lets the user delete them, and provides a **Quest'e kur** action.
+- Sends the selected ZIP to a connected Quest in Recovery ADB sideload mode over USB OTG, with transfer progress.
+- Removes the old screen-capture feature and its screen-recording permission request.
 
-## Sınırlamalar
+## Install requirements
 
-Firmware ZIP'i indirilir ve doğrulanır; uygulama başlığa firmware kurmaz. Meta'nın resmi güncelleme akışı ayrı açılır. Arşiv paketleri Meta'nın resmi dağıtım aracı değildir.
+1. Download the Quest 3 ZIP in the app.
+2. Turn the headset fully off. Hold Power + Volume Down to open Recovery.
+3. Select **Sideload update** / **Apply update from ADB**.
+4. Connect the Quest to the Android phone as the USB host using a data-capable USB-C OTG cable or adapter.
+5. In the app, choose the downloaded ZIP, scan for the Quest, approve Android's USB device-access prompt, then tap **Quest'e sistemi kur**.
 
-Kumanda alıcısı olarak kullanılacak Quest cihazında QuestBridge açık kalmalıdır. Dokunma ve Geri komutları yalnızca QuestBridge uygulama penceresinde çalışır; Quest ana menüsüne veya başka oyunlara sistem genelinde kumanda vermez.
+The archive identifies these OTA rows as incremental. The headset's Recovery verifies and may reject a package that does not match its current build. This manual ADB route is outside Meta's official update tool; back up important data and keep the cable connected while transferring. Meta's official software update page remains available in the app.
 
-## Derleme
+This build is focused on firmware download and USB recovery installation. It does not capture the Quest or use the phone screen.
 
-Projeyi Android Studio'da açın, Gradle senkronizasyonunu tamamlayın ve **Build > Build APK(s)** seçin. Android 11 için minSdk 30, Android 16 için target/compile SDK 36 ayarlıdır.
+## Build
+
+Open the project in Android Studio, sync Gradle, then choose **Build > Build APK(s)**. Min SDK is 30; compile and target SDKs are 36.
