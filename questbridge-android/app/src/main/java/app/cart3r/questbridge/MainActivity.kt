@@ -1,14 +1,23 @@
 package app.cart3r.questbridge
 
 import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Environment
+import android.util.Base64
+import android.graphics.BitmapFactory
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -36,6 +46,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -49,6 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -73,13 +87,45 @@ private enum class Page(val title: String, val glyph: String) {
     UPDATE("Yazılım", "⬇"),
     REMOTE("Kumanda", "◎"),
     DOWNLOADS("İndirilenler", "▤"),
-    PAIR("Eşleştir", "⌁")
+    PAIR("Eşleştir", "⌁"),
+    SCREEN("Ekran", "▣")
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var captureLauncher: ActivityResultLauncher<Intent>
+    private var captureTransport: ControlTransport? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                val serviceIntent = Intent(this, ScreenCaptureService::class.java)
+                    .putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                    .putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent)
+            } else {
+                FrameRelay.sink = null
+            }
+        }
         setContent { QuestBridgeApp(this) }
+    }
+
+    fun startQuestCapture(transport: ControlTransport) {
+        captureTransport = transport
+        FrameRelay.sink = { jpeg, width, height -> transport.sendFrame(jpeg, width, height) }
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        captureLauncher.launch(manager.createScreenCaptureIntent())
+    }
+
+    fun stopQuestCapture() {
+        FrameRelay.sink = null
+        startService(Intent(this, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_STOP))
+    }
+
+    override fun onDestroy() {
+        stopQuestCapture()
+        super.onDestroy()
     }
 
     fun dispatchRemoteTap(x: Float, y: Float) {
@@ -140,6 +186,9 @@ private fun QuestBridgeApp(activity: MainActivity) {
     var downloadTotal by remember { mutableStateOf(0L) }
     var downloadStarted by remember { mutableStateOf(0L) }
     var savedFile by remember { mutableStateOf<File?>(null) }
+    var downloadFiles by remember { mutableStateOf(emptyList<File>()) }
+    var screenBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var screenStatus by remember { mutableStateOf("Henüz görüntü alınmadı") }
     var pairCode by remember { mutableStateOf(newPairCode()) }
     val main = remember { Handler(Looper.getMainLooper()) }
     val transport = remember(activity) {
@@ -154,11 +203,29 @@ private fun QuestBridgeApp(activity: MainActivity) {
                         message.optDouble("x2").toFloat(), message.optDouble("y2").toFloat()
                     )
                     "back" -> { page = Page.UPDATE; lastInput = "Geri" }
+                    "screen_frame" -> {
+                        runCatching {
+                            val bytes = Base64.decode(message.getString("data"), Base64.NO_WRAP)
+                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bitmap != null) {
+                                screenBitmap = bitmap.asImageBitmap()
+                                screenStatus = "Quest görüntüsü canlı"
+                            }
+                        }
+                    }
+                    "stream_stopped" -> screenStatus = "Quest paylaşımı durdu"
                 }
             }
         )
     }
-    DisposableEffect(transport) { onDispose { transport.stop() } }
+    DisposableEffect(transport) { onDispose { transport.stop(); FrameRelay.sink = null } }
+
+    fun refreshDownloadFiles() {
+        val folder = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(activity.filesDir, "downloads")
+        downloadFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("zip", true) }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
 
     val reloadCatalog: () -> Unit = {
         catalogLoading = true
@@ -198,6 +265,7 @@ private fun QuestBridgeApp(activity: MainActivity) {
             },
             onComplete = { file ->
                 savedFile = file
+                refreshDownloadFiles()
                 downloadProgress = 1f
                 downloadText = "İndirildi; arşiv SHA-256 değeri eşleşti"
             },
@@ -207,7 +275,7 @@ private fun QuestBridgeApp(activity: MainActivity) {
         )
     }
 
-    LaunchedEffect(Unit) { reloadCatalog() }
+    LaunchedEffect(Unit) { reloadCatalog(); refreshDownloadFiles() }
 
     MaterialTheme(colorScheme = darkColorScheme(
         primary = Red,
@@ -229,12 +297,14 @@ private fun QuestBridgeApp(activity: MainActivity) {
                         Page.REMOTE -> RemotePage(transport, connectionStatus)
                         Page.DOWNLOADS -> DownloadsPage(
                             downloadText, downloadProgress, downloadReceived, downloadTotal,
-                            downloadStarted, savedFile
+                            downloadStarted, downloadFiles,
+                            onDelete = { file -> if (file.delete()) refreshDownloadFiles() }
                         )
                         Page.PAIR -> PairPage(
                             activity, transport, connectionStatus, lastInput, pairCode,
                             onNewCode = { transport.stop(); connectionStatus = "Yeni kod hazır"; pairCode = newPairCode() }
                         )
+                        Page.SCREEN -> ScreenPage(activity, transport, connectionStatus, screenStatus, screenBitmap)
                     }
                 }
                 NavigationBar(containerColor = Color(0xFF100D12)) {
@@ -466,27 +536,99 @@ private fun DownloadsPage(
     received: Long,
     total: Long,
     started: Long,
-    file: File?
+    files: List<File>,
+    onDelete: (File) -> Unit
 ) {
+    var pendingDelete by remember { mutableStateOf<File?>(null) }
     val elapsed = if (started > 0L) ((SystemClock.elapsedRealtime() - started) / 1000L).coerceAtLeast(1L) else 0L
     val eta = if (total > received && received > 0L && elapsed > 0L) {
         ((total - received) / (received / elapsed).coerceAtLeast(1L))
     } else 0L
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("İndirilenler", color = SoftWhite, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(14.dp))
         InfoCard("Durum", status, null) {}
         if (status.startsWith("İndiriliyor")) {
-            Spacer(Modifier.height(14.dp))
             LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth(), color = Red)
-            Spacer(Modifier.height(8.dp))
             Text("${(progress * 100).toInt()}% · ${formatBytes(received)} / ${formatBytes(total)}", color = Muted)
             Text(if (eta > 0) "Tahmini kalan: ${eta}s" else "Kalan süre hesaplanıyor…", color = Muted)
         }
-        file?.let {
-            Spacer(Modifier.height(14.dp))
-            InfoCard("SHA-256 doğrulandı", it.name + "\n" + it.absolutePath, null) {}
+        Text("İndirilen ZIP dosyaları", color = SoftWhite, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        if (files.isEmpty()) Text("Henüz indirilen dosya yok.", color = Muted)
+        files.forEach { file ->
+            Card(colors = CardDefaults.cardColors(containerColor = Panel), border = BorderStroke(1.dp, Color(0xFF30232B))) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f)) {
+                        Text(file.name, color = SoftWhite, fontWeight = FontWeight.Bold)
+                        Text(formatBytes(file.length()), color = Muted, fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { pendingDelete = file }, border = BorderStroke(1.dp, Red)) {
+                        Text("Sil", color = Red)
+                    }
+                }
+            }
         }
+    }
+    pendingDelete?.let { file ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("İndirilen dosya silinsin mi?") },
+            text = { Text(file.name) },
+            confirmButton = {
+                TextButton(onClick = { onDelete(file); pendingDelete = null }) { Text("Sil") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Vazgeç") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ScreenPage(
+    activity: MainActivity,
+    transport: ControlTransport,
+    connection: String,
+    status: String,
+    bitmap: ImageBitmap?
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Quest ekranı", color = SoftWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Bağlantı: $connection", color = Muted, fontSize = 12.sp)
+        Text(status, color = if (bitmap != null) Color(0xFF66E0A3) else Muted)
+        Surface(
+            Modifier.fillMaxWidth().height(290.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF121015),
+            border = BorderStroke(1.dp, Color(0xFF48202B))
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "Meta Quest 3 canlı ekran görüntüsü",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("Görüntü bekleniyor\nÖnce Quest'te paylaşımı başlat.", color = Muted)
+                }
+            }
+        }
+        Button(
+            onClick = { activity.startQuestCapture(transport) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Red)
+        ) { Text("Bu Quest'ten ekran paylaş") }
+        OutlinedButton(onClick = { activity.stopQuestCapture() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Paylaşımı durdur", color = Red)
+        }
+        Text(
+            "Quest tarafında Android ekran paylaşım iznini onayla. Telefonda aynı Wi‑Fi ağına bağlanıp Eşleştir bölümünden Quest'e bağlan.",
+            color = Muted, fontSize = 12.sp, lineHeight = 18.sp
+        )
     }
 }
 

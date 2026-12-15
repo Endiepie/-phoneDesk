@@ -8,6 +8,8 @@ Android 11+ için Kotlin + Jetpack Compose uygulaması. Aynı APK telefon ve Que
 - ZIP dosyasını indirme, yüzde ve tahmini kalan süreyi gösterme
 - İndirilen paketin SHA-256 değerini arşivdeki değerle karşılaştırıp uyuşmazlıkta dosyayı silme
 - Aynı yerel ağda 6 haneli kod ve IP ile WebSocket eşleştirmesi
+- Quest MediaProjection izniyle Quest görüntüsünü JPEG kareleri olarak bağlı telefona aktarma
+- İndirilen ZIP dosyalarını listeden silme
 - Kumanda dokunuşu/sürüklemesi ve Geri komutunu alıcıdaki QuestBridge ekranına aktarma
 - Meta'nın resmi yazılım güncelleme bilgi sayfasına bağlantı
 

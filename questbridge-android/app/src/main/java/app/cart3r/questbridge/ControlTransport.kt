@@ -1,5 +1,6 @@
 package app.cart3r.questbridge
 
+import android.util.Base64
 import android.os.Handler
 import android.os.Looper
 import org.java_websocket.WebSocket
@@ -108,6 +109,18 @@ class ControlTransport(
     )
 
     fun sendBack() = send(JSONObject().put("type", "back"))
+
+    fun sendFrame(jpeg: ByteArray, width: Int, height: Int) {
+        if (jpeg.isEmpty()) {
+            send(JSONObject().put("type", "stream_stopped"))
+        } else {
+            send(
+                JSONObject().put("type", "screen_frame")
+                    .put("width", width).put("height", height)
+                    .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+            )
+        }
+    }
 
     private fun send(message: JSONObject) {
         try {
