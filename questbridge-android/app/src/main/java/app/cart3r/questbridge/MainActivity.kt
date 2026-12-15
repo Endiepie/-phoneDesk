@@ -271,7 +271,7 @@ private fun QuestBridgeApp(activity: MainActivity) {
                         Page.DOWNLOADS -> DownloadsPage(
                             downloadText, downloadProgress, downloadReceived, downloadTotal,
                             downloadStarted, downloadFiles,
-                            onDelete = {
+                            onDelete = { file ->
                                 if (file.delete()) {
                                     if (installFile?.absolutePath == file.absolutePath) installFile = null
                                     refreshDownloadFiles()
